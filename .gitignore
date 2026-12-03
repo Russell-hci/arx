@@ -1,0 +1,10 @@
+bench/results/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.claude/
+dist/
+build/
+.env
+.env.*

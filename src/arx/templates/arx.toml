@@ -1,0 +1,42 @@
+[task]
+name = "my-task"
+brief = "TASK.md"                 # the brief every agent reads
+engine = "metric"                 # "metric" (programmatic score) | "judge" (RUBRIC.md + blind judge panel)
+editable = ["solution/**"]        # the ONLY paths agents' changes are kept from
+protected = []                    # extra never-editable globs (evaluator is checked anyway)
+direction = "maximize"            # or "minimize"
+context = []                      # extra files/URLs the research lead should consult
+
+[eval]
+# Run in a clean copy of the candidate; $ARX_WORKSPACE = workspace root.
+# Last stdout line: {"score": float, "cases": [float, ...]}  (score == mean(cases))
+command = "python3 eval/evaluate.py --seed {seed} --n {n} --profile {profile}"
+profiles = { typical = 2.0, edge = 1.0 }   # workload profile -> weight
+dev_n = 20                        # cases/profile for agents' own quick evals
+smoke_n = 3                       # cheap crash check before the gate
+timeout = 900                     # seconds per eval invocation
+parallel = 2                      # concurrent evals (use 1 if the metric is timing-based)
+z = 2.0                           # significance threshold for promotion
+max_profile_regression = 0.02     # reject wins that hurt one profile by more than this
+
+[judge]                           # judge engine only
+rubric = "RUBRIC.md"
+complexity = 2                    # judging complexity 1-3: criteria count, output length, subjectivity
+                                  # (panel sizes come from this and the efficiency preset)
+
+[env]
+setup = ""                        # idempotent env (re)build command, e.g. uv pip install -r requirements.txt
+deps_file = ""                    # e.g. "requirements.txt" — agents may append to it
+
+[loop]
+# profile = "balanced"            # frugal | balanced | thorough | max: set by the user, not by intake
+patience = 10                     # stop after N generations without promotion
+max_total_usd = 0                 # 0 = unlimited (API-key users; subscriptions use max_five_hour_pct)
+max_hours = 0                     # 0 = unlimited
+# target = 0.95                   # optional: stop once the champion's score reaches this
+
+[agents]
+# Models and effort come from the efficiency preset; leave them "" unless the user asked for one.
+skills = []                       # names from the user's shared library relevant to THIS task (often none)
+plugins = []
+worker = { model = "", effort = "", max_turns = 150, timeout_min = 60 }

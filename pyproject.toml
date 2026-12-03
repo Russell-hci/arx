@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "arx-cli"
+version = "1.0.0"
+description = "arx: a strong autoresearch loop for Claude Code: parallel agents hill-climb any verifiable task against an evaluator they cannot touch."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Russell-hci" }]
+dependencies = [
+  "rich>=13.7",
+  "textual>=8.2",
+  "typer>=0.12",
+]
+
+[project.urls]
+Homepage = "https://github.com/Russell-hci/arx"
+Issues = "https://github.com/Russell-hci/arx/issues"
+
+[project.scripts]
+arx = "arx.cli:main"
+arx-codex = "arx.codex_shim:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/arx"]

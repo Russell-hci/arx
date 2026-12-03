@@ -1,0 +1,519 @@
+/* arx: calm, rounded, one warm accent. Colours come from the arx-dark / arx-light themes. */
+
+Screen {
+    background: $background;
+    layout: vertical;
+}
+
+* {
+    scrollbar-color: $arx-border;
+    scrollbar-color-hover: $primary 60%;
+    scrollbar-color-active: $primary;
+    scrollbar-background: $background;
+    scrollbar-background-hover: $background;
+    scrollbar-background-active: $background;
+}
+
+/* calm focus: borders change colour, backgrounds never tint */
+DataTable:focus, OptionList:focus, Tree:focus, DirectoryTree:focus, RichLog:focus, SelectionList:focus,
+RadioSet:focus, TextArea:focus, Button:focus, Switch:focus { background-tint: $foreground 0%; }
+
+RichLog, Tree, DirectoryTree, SelectionList, Collapsible, Contents, CollapsibleTitle { background: $background; }
+
+#events, #gates, #agents, #transcript, #results { overflow-x: hidden; }
+
+.hint {
+    height: 1;
+    padding: 0 2;
+    color: $text-muted;
+    background: $background;
+}
+
+Footer { background: $background; }
+
+.screen-title {
+    height: auto;
+    padding: 0 1 1 1;
+}
+
+.section {
+    margin: 1 0 0 0;
+    padding: 0 1;
+    text-style: bold;
+    color: $text-muted;
+}
+
+.muted {
+    color: $text-muted;
+    padding: 0 1;
+}
+
+Input {
+    border: round $arx-border;
+    background: $background;
+    padding: 0 1;
+}
+
+Input:focus {
+    border: round $primary;
+    background-tint: $background 0%;
+}
+
+DataTable {
+    background: $background;
+    scrollbar-size-vertical: 1;
+}
+
+DataTable > .datatable--header {
+    background: $background;
+    color: $text-muted;
+    text-style: none;
+}
+
+DataTable > .datatable--cursor {
+    background: $primary 25%;
+    color: $foreground;
+    text-style: none;
+}
+
+DataTable:blur > .datatable--cursor { background: $panel; }
+
+OptionList {
+    background: $background;
+    border: none;
+    padding: 0;
+    scrollbar-size-vertical: 1;
+}
+
+OptionList:focus { border: none; }
+
+OptionList > .option-list--option-highlighted {
+    background: $primary 25%;
+    color: $foreground;
+    text-style: none;
+}
+
+OptionList:focus > .option-list--option-highlighted { background: $primary 25%; }
+
+Button {
+    border: round $arx-border;
+    background: $background;
+    color: $foreground;
+    text-style: none;
+    min-width: 12;
+    height: 3;
+    padding: 0 2;
+}
+
+Button:hover {
+    background: $panel;
+    border: round $primary;
+}
+
+Button:focus {
+    border: round $primary;
+    text-style: bold;
+    background-tint: $foreground 0%;
+}
+
+Button.-primary {
+    background: $primary;
+    color: #ffffff;
+    border: round $primary;
+}
+
+Button.-primary:hover { background: $primary-lighten-1; }
+
+Button.-error {
+    background: $error;
+    color: #ffffff;
+    border: round $error;
+}
+
+Button.-textual-compact {
+    border: none;
+    height: 1;
+    background: $panel;
+    padding: 0 1;
+}
+
+/* ------------------------------------------------------------- home */
+#home { padding: 1 2 0 2; }
+
+#brand {
+    height: auto;
+    padding: 0 1 1 1;
+}
+
+#setup-notice {
+    height: 1;
+    padding: 0 1;
+    margin: 0 0 1 0;
+    color: $warning;
+}
+
+#setup-notice:hover { text-style: underline; }
+
+#actions {
+    height: auto;
+    margin: 0 0 1 0;
+}
+
+#actions Button {
+    width: 24;
+    margin: 0 2 0 0;
+}
+
+#runs { height: 1fr; }
+
+#empty { padding: 1 1; }
+
+/* ------------------------------------------------------------- picker */
+#picker { padding: 1 2 0 2; }
+
+#search-row { height: 3; }
+
+#q { width: 1fr; }
+
+#scan {
+    width: auto;
+    min-width: 10;
+    height: 3;
+    content-align: right middle;
+    padding: 0 1;
+}
+
+#picker-body {
+    height: 1fr;
+    margin: 1 0 0 0;
+}
+
+#switch {
+    width: 3fr;
+    height: 1fr;
+    border: round $arx-border;
+}
+
+#switch:focus-within { border: round $primary; }
+
+#tree {
+    background: $background;
+    padding: 0 1;
+}
+
+#preview {
+    width: 2fr;
+    min-width: 30;
+    height: 1fr;
+    border: round $arx-border;
+    border-title-color: $text-muted;
+    padding: 0 1;
+    margin: 0 0 0 1;
+}
+
+#pv-title {
+    height: 1;
+    margin: 0 0 1 0;
+}
+
+/* ------------------------------------------------------------- compose */
+#compose { padding: 1 2 0 2; }
+
+#prompt {
+    height: 1fr;
+    min-height: 6;
+    border: round $primary;
+    background: $background;
+    padding: 0 1;
+}
+
+#prompt .text-area--placeholder { color: $text-muted; }
+
+#prompt .text-area--cursor-line { background: $background; }
+
+#options, #options Contents, .opts { background: $background; }
+
+#options {
+    height: auto;
+    max-height: 60%;
+    border: none;
+    background: $background;
+    padding: 0;
+    margin: 1 0 0 0;
+}
+
+#options CollapsibleTitle {
+    color: $text-muted;
+    padding: 0 1;
+}
+
+#options CollapsibleTitle:focus {
+    color: $foreground;
+    background: $panel;
+}
+
+#options Contents {
+    padding: 0 0 0 1;
+    height: auto;
+}
+
+.opts { height: 3; }
+
+.opt-label {
+    width: auto;
+    min-width: 10;
+    height: 3;
+    content-align: right middle;
+    padding: 0 1 0 0;
+    color: $text-muted;
+}
+
+.opt-num {
+    width: 1fr;
+    max-width: 16;
+}
+
+#model, #workspace { width: 1fr; }
+
+/* ------------------------------------------------------------- live */
+#split { height: 1fr; }
+#live { padding: 0 1; width: 1fr; }
+
+#side {
+    width: 50;
+    height: 1fr;
+    border: round $primary;
+    border-title-color: $foreground;
+    border-title-style: bold;
+    padding: 0 0;
+}
+#side TabbedContent, #side ContentSwitcher, #side TabPane { height: 1fr; }
+#side TabPane { padding: 0 1; }
+#steer-log, #btw-log { height: 1fr; background: $background; scrollbar-size-vertical: 1; }
+#steer-ask { height: auto; border: round $warning; padding: 0 1; }
+#steer-in, #btw-in { dock: bottom; margin-top: 1; }
+#side .side-label { text-style: bold; margin-top: 1; }
+#side RadioSet { width: 1fr; border: round $arx-border; background: $background; }
+#side RadioSet:focus-within { border: round $primary; }
+#side .side-row { height: auto; margin-top: 1; }
+#side .side-switch-label { padding: 1 1; width: 1fr; }
+#side .muted { color: $text-muted; margin-top: 1; }
+#models { height: auto; max-height: 16; }
+#account { padding: 1 0; }
+LiveScreen.narrow.side-open #live { display: none; }
+LiveScreen.narrow.side-open #side { width: 1fr; }
+
+#needs-human {
+    height: auto;
+    max-height: 10;
+    border: round $warning;
+    padding: 0 1;
+}
+
+#head {
+    height: auto;
+    border: round $primary;
+    padding: 0 1;
+}
+
+#agents {
+    height: auto;
+    max-height: 45%;
+    min-height: 5;
+    border: round $arx-border;
+    border-title-color: $foreground;
+    border-title-style: bold;
+}
+
+#agents:focus { border: round $primary-darken-1; }
+
+#bottom {
+    height: 1fr;
+    min-height: 5;
+}
+
+#gates, #events {
+    width: 1fr;
+    height: 1fr;
+    border: round $arx-border;
+    border-title-color: $foreground;
+    border-title-style: bold;
+    background: $background;
+    scrollbar-size-vertical: 1;
+}
+
+#events { padding: 0 1; }
+
+LiveScreen.narrow #gates { display: none; }
+
+LiveScreen.narrow.show-gates #gates { display: block; }
+
+LiveScreen.narrow.show-gates #events { display: none; }
+
+LiveScreen.short #agents { max-height: 50%; }
+
+/* ------------------------------------------------------------- setup */
+#setup { padding: 1 2; }
+
+#setup RadioSet {
+    border: round $arx-border;
+    background: $background;
+    width: 1fr;
+    padding: 0 1;
+}
+
+#setup RadioSet:focus-within { border: round $primary; }
+
+.lib {
+    height: auto;
+    max-height: 8;
+    border: round $arx-border;
+    background: $background;
+}
+
+#token-row, #test-row {
+    height: auto;
+    margin: 1 0 0 0;
+}
+
+#token {
+    width: 1fr;
+    margin: 0 0 0 2;
+}
+
+#get-token { margin: 1 0 0 0; }
+
+#test-row Static { padding: 1 1; }
+
+#setup-log {
+    height: auto;
+    max-height: 12;
+    border: round $arx-border;
+    margin: 1 0 0 0;
+    padding: 0 1;
+}
+
+/* ------------------------------------------------------------- dialogs */
+ModalScreen {
+    align: center middle;
+    background: $background 60%;
+}
+
+.dialog {
+    width: 64;
+    max-width: 95%;
+    height: auto;
+    max-height: 100%;
+    overflow-y: auto;
+    border: round $primary;
+    background: $surface;
+    padding: 0 2;
+}
+
+.dialog.wide { width: 90; }
+
+.dialog.danger { border: round $warning; }
+
+.dialog-title {
+    text-style: bold;
+    padding: 1 0;
+}
+
+.dialog-body {
+    color: $foreground;
+    padding: 0 0 1 0;
+}
+
+.dialog-help {
+    color: $text-muted;
+    padding: 1 0;
+}
+
+.dialog Input, .dialog Button { background: $surface; }
+
+.dialog Button.-primary { background: $primary; }
+
+.dialog Button.-error { background: $error; }
+
+.dialog-warn {
+    color: $warning;
+    text-style: bold;
+    padding: 0 0 1 0;
+}
+
+.dialog OptionList, .dialog SelectionList { background: $surface; }
+
+.picker {
+    height: auto;
+    max-height: 18;
+    border: round $arx-border;
+    margin: 1 0 0 0;
+}
+
+.menu { height: auto; }
+
+.buttons {
+    height: auto;
+    align-horizontal: right;
+    margin: 0 0 1 0;
+}
+
+.buttons.left { align-horizontal: left; }
+
+.buttons Button { margin: 0 0 0 2; }
+
+.buttons.left Button { margin: 0 2 0 0; }
+
+TranscriptScreen #transcript {
+    height: 1fr;
+    border: round $arx-border;
+    padding: 0 1;
+    margin: 0 1;
+}
+
+TranscriptScreen .screen-title { padding: 1 2 0 2; }
+
+/* ------------------------------------------------------------- efficiency dial */
+#service-row { height: auto; margin-top: 1; }
+#service { layout: horizontal; width: auto; height: auto; border: round $arx-border; background: $background; }
+#service:focus-within { border: round $primary; }
+#service RadioButton { width: auto; margin-right: 2; }
+#service-note { margin: 0 0 0 2; color: $text-muted; }
+#suite { margin-top: 1; }
+.suite-label { width: 20; }
+.suite-model { width: 1fr; }
+.suite-effort { width: 24; }
+#dial-row { height: auto; margin-top: 1; }
+#dial { layout: horizontal; width: auto; height: auto; border: round $arx-border; background: $background; }
+#dial:focus-within { border: round $primary; }
+#dial RadioButton { width: auto; margin-right: 2; }
+#dial-note { margin: 0 0 0 2; color: $text-muted; }
+
+/* ---------------------------------------------------------------- pipeline editor */
+#pe { padding: 1 2 0 2; }
+#pe-flow { height: auto; max-height: 6; margin-bottom: 1; }
+#pe-body { height: 1fr; }
+#pe-graph { width: 3fr; height: 1fr; border: round $arx-border; }
+#pe-graph:focus { border: round $accent; }
+#pe-inspector { width: 2fr; height: 1fr; border: round $arx-border; padding: 0 1; }
+#pe-inspector:focus-within { border: round $accent; }
+#pe-inspector Input { margin-bottom: 0; }
+#pe-f-task { height: 8; }
+#pe-inspector .opts { height: auto; }
+#pe-inspector Select { width: 1fr; }
+#pe-lead { height: auto; margin-top: 1; }
+#pe-chat { margin-bottom: 0; }
+#lead-row { height: auto; margin-top: 1; }
+#lead-row Select { width: 22; }
+
+/* ---------------------------------------------------------------- live: workflow pane, both columns */
+#workflow {
+    height: auto;
+    max-height: 35%;
+    min-height: 4;
+    border: round $arx-border;
+    border-title-color: $foreground;
+    border-title-style: bold;
+}
+#workflow:focus { border: round $primary-darken-1; }
+#side.both #chat, #side.both #settings { height: 1fr; }
