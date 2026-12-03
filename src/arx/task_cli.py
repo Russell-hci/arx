@@ -24,6 +24,7 @@ from rich.console import Console
 from rich.table import Table
 
 from . import pipeline
+from .metacog import guard
 from .config import CONFIG_NAME, STATE_DIRNAME, default_task, find_task
 from .state import State
 
@@ -75,7 +76,8 @@ def new(
     lead_effort: Optional[str] = typer.Option(None, "--lead-effort", help="low | medium | high | xhigh"),
     budget: Optional[float] = typer.Option(None, "--budget", help="Task cap in USD (API services)."),
     from_saved: Optional[str] = typer.Option(None, "--from", help="Start from a saved pipeline (no drafting)."),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Start without asking."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Start without asking (accepts the intent card)."),
+    intent: str = typer.Option("ask", "--intent", help="auto: accept the intent card without asking."),
     foreground: bool = typer.Option(False, "--foreground", help="Run in this terminal."),
 ):
     """Draft a pipeline for a request, show it, and start it once you agree."""
@@ -96,7 +98,8 @@ def new(
         request = Path(request[1:]).read_text()
     ws = prepare_run(request, paths or [Path.cwd()], workspace,
                      {"profile": dial, "provider": provider, "budget": budget, "mode": "pipeline",
-                      "lead_tier": lead_tier, "lead_effort": lead_effort})
+                      "lead_tier": lead_tier, "lead_effort": lead_effort,
+                      "intent": intent if intent == "auto" else None})
     provs.remember(provider)
     state = State(ws / STATE_DIRNAME)
     state["request"] = request
@@ -115,7 +118,11 @@ def new(
         raise typer.Exit(1)
     pipeline.save(state.dir, p, note="first draft")
     show_graph(state)
-    if not yes and sys.stdin.isatty():
+    it = guard.load(state.dir) or guard.save(state.dir, guard.draft(request))
+    con.print(guard.card(it))
+    if yes:
+        guard.confirm(state.dir, "flag")
+    elif sys.stdin.isatty():
         ans = typer.prompt("start it? [y]es / [e]dit / [n]o", default="y").strip().lower()
         if ans.startswith("e"):
             edit(workspace=ws)
@@ -123,6 +130,7 @@ def new(
         if not ans.startswith("y"):
             con.print(f"saved. Start later with: [bold]arx task run -w {ws}")
             return
+        guard.confirm(state.dir, "user")
     run(workspace=ws, foreground=foreground)
 
 
@@ -225,9 +233,27 @@ def templates_cmd():
     con.print(t)
 
 
+@task_app.command("undo")
+def undo(node: Optional[str] = typer.Argument(None, help="Node id (default: list the snapshots)."),
+         workspace: Optional[Path] = typer.Option(None, "--workspace", "-w")):
+    """Put the workspace back as it was before a node ran (from its snapshot)."""
+    from .cli import locate
+    ws = locate(workspace)
+    snaps = guard.snapshots(ws)
+    match = [x for x in snaps if node and (x == node or x.rsplit("-", 1)[0] == node)]
+    if not match:
+        con.print("snapshots: " + (", ".join(snaps) or "none") if not node else f"[red]no snapshot for {node}")
+        raise typer.Exit(0 if not node else 1)
+    if State(ws / STATE_DIRNAME).running_pid():
+        con.print("[red]stop the task first (arx stop)")
+        raise typer.Exit(1)
+    changed = guard.restore(ws, f"refs/arx/snap/{sorted(match)[-1]}")
+    con.print(f"[green]✓[/] restored {len(changed)} file(s) to before {node}")
+
+
 @task_app.command("answer")
 def answer_cmd(node: str, text: str, workspace: Optional[Path] = typer.Option(None, "--workspace", "-w")):
-    """Answer a human node's question."""
+    """Answer a human node's question, or `intent` / `redteam` (ok or a correction)."""
     from . import taskrun
     from .cli import locate
     taskrun.answer(locate(workspace) / STATE_DIRNAME, node, text)

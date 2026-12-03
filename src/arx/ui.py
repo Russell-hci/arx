@@ -23,6 +23,9 @@ from .state import State
 ACCENT = "#c96442"     # warm clay
 DIM = "grey50"
 OK, BAD, WARN, INFO = "#7fb069", "#e06c75", "#e5c07b", "#61afef"
+MC_BADGES = {"loop": ("⟳", WARN), "surprise": ("◎", INFO), "protect": ("⛔", BAD), "proxy_touch": ("⛔", WARN),
+             "pass": ("✓ verified", OK), "unsure": ("? verify", WARN), "fail": ("✗ verify", BAD),
+             "no_progress": ("⟳ stall", WARN), "budget_burn": ("⟳ stall", WARN)}
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 BLOCKS = "▁▂▃▄▅▆▇█"
 VERDICT = {"win": (OK, "▲ win"), "near_miss": (WARN, "≈ near"), "worse": (BAD, "▼ worse"),
@@ -144,8 +147,18 @@ class Dashboard:
             log(t, Text.assemble(("· ", DIM), (e.get("text", ""), DIM)))
         elif k in ("usage_pause", "usage_resume"):
             log(t, Text.assemble(("⏸ " if k == "usage_pause" else "▶ ", WARN), e.get("text", "")))
-        elif k == "redteam_ask":
-            log(t, Text.assemble(("? ", f"bold {WARN}"), e.get("text", "")))
+        elif k in ("redteam_ask", "intent_ask"):
+            log(t, Text.assemble(("? ", f"bold {WARN}"), "intent card awaiting your ok (Steer chat; auto-accepts "
+                                 "in 10 min)" if k == "intent_ask" else e.get("text", "")))
+        elif k in ("mc_trigger", "mc_verdict", "mc_block") and not e.get("shadow") and e.get("trigger") != "stakes":
+            badge, style = MC_BADGES.get(e.get("verdict") or e.get("trigger"), MC_BADGES["loop"])
+            if e.get("agent") in self.agents:
+                self.agents[e["agent"]]["mc"] = badge
+            log(t, Text.assemble((badge + " ", style), (f"{e.get('agent', '')} ", "bold"),
+                                 (e.get("detail") or e.get("verdict") or "", DIM)))
+        elif k == "mc_intervene" and e.get("level", 0) >= 2:
+            log(t, Text.assemble((f"◆ L{e['level']} ", WARN), (f"{e.get('agent', '')} ", "bold"),
+                                 ({2: "checkpoint", 4: "reset", 5: "ended"}.get(e["level"], ""), DIM)))
         elif k == "steer_delivered":
             log(t, Text.assemble(("✎ ", INFO), f"{e.get('n')} steer note(s) delivered to gen {e.get('gen')}"))
         elif k == "gen_start" and e.get("workers"):

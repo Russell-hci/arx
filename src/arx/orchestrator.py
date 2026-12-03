@@ -24,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
 from pathlib import Path
 
+import threading
 import traceback
 
 from . import gitops, presets, profile, providers, usage
@@ -31,6 +32,8 @@ from .agents import NUDGE, run_agent
 from .config import CONFIG_NAME, Task, find_task, protected_patterns
 from .doctor import calibrate, doctor
 from .evaluator import fmt_delta, fresh_seeds, paired, run_matrix
+from .metacog import append as mc_append, conf as mc_conf, guard, mdir
+from .metacog.detect import MEASURE_RX
 from .state import State
 
 FALLBACK_IDEAS = [
@@ -66,9 +69,15 @@ DIAG_SCOPE = {
 }
 
 
+ASK_S = 600     # unattended questions (red-team, intent card) continue on their default after this
+LESSONS_RULE = ("Mark every lesson you add or change with \"[candidate]\" at the start of its line: it is "
+                "unverified until later runs that use it do no worse. Keep the marks on existing candidates.")
+
+
 def prompt(name: str, **kw) -> str:
     text = resources.files("arx").joinpath(f"prompts/{name}.md").read_text()
     kw.setdefault("STEER_NEW", "")
+    kw.setdefault("INTENT", "")
     for k, v in kw.items():
         text = text.replace("{{" + k + "}}", str(v))
     return text
@@ -221,16 +230,8 @@ class Orchestrator:
                 self.emit("log", text="red-team skipped: intake found nothing to game (turn it on with --redteam)")
                 return 0
             why = _short(rep.get("gameable_why") or "intake flagged the goal as gameable", 200)
-            st.write_text("REDTEAM_ASK", why)
-            self.emit("redteam_ask", text=f"red-team? {why}  (y/n in the Steer chat; runs in 10 min if no answer)")
-            deadline = time.time() + 600
-            answer = ""
-            while time.time() < deadline and not st.stop_requested():
-                answer = st.read_text("REDTEAM_ANSWER").strip().lower()
-                if answer:
-                    break
-                time.sleep(3)
-            (st.dir / "REDTEAM_ASK").unlink(missing_ok=True)
+            answer = st.ask("REDTEAM", f"red-team? {why}  (y/n in the Steer chat; runs in 10 min if no answer)",
+                            ASK_S, kind="redteam_ask").lower()
             if answer.startswith("n"):
                 self.emit("log", text="red-team declined")
                 return 0
@@ -238,6 +239,30 @@ class Orchestrator:
             self.emit("log", text="red-team: scripted checks only at this preset (doctor's seed and protection checks)")
             return 0
         return rounds
+
+    def ensure_intent(self, background: bool = False) -> None:
+        """Draft the intent card (from intake's report) and get it confirmed: `--intent auto` accepts it
+        now; otherwise the user is asked (TUI, Steer chat, phone) and it auto-accepts after the wait.
+        In the background the ask overlaps red-team and calibration; generation 1 waits for it."""
+        st = self.state
+        it = guard.load(st.dir)
+        if it is None and st["request"]:
+            rep = st["intake"] or {}
+            it = guard.save(st.dir, guard.draft(st["request"], rep.get("intent"), bool(rep.get("gameable"))))
+        if not it or it.get("confirmed_by"):
+            return
+        if guard.auto(st):
+            guard.confirm(st.dir, "flag")
+            return
+        if background:
+            self._intent = threading.Thread(target=self.ensure_intent, daemon=True)
+            self._intent.start()
+            return
+        wait = float(mc_conf(self.task.cfg).get("intent_wait_s", ASK_S))
+        ans = st.ask("INTENT", guard.card(it) + "\nAnswer ok, or send a correction (Steer chat or "
+                     "`arx task answer intent \"…\"`).", wait, kind="intent_ask")
+        it = guard.confirm(st.dir, "user" if ans else "timeout", ans)
+        self.emit("log", text="intent card " + ("confirmed by you" if ans else "auto-accepted (not reviewed)"))
 
     def setup(self, request: str) -> bool:
         st, root = self.state, self.root
@@ -294,6 +319,7 @@ class Orchestrator:
         if not ok:
             self.phase("failed", "intake could not produce a valid evaluator (see NEEDS_HUMAN.md / events)")
             return False
+        self.ensure_intent(background=True)
         chosen = profile.install_task_skills(self.task.cfg, root)
         if chosen or self.task.cfg["agents"].get("plugins"):
             self.emit("log", text="task skills: " + ", ".join(chosen) + " · plugins: "
@@ -370,12 +396,20 @@ class Orchestrator:
         self.env_setup(self.root, "resume")
         limit = generations if generations is not None else int(L["generations"])
         done = failures = 0
+        t = getattr(self, "_intent", None)
+        t.join() if t else self.ensure_intent()
+        self._anchor = guard.render(guard.load(st.dir))
         self.phase("running")
         while True:
             why = self._should_stop(done, limit)
             if why:
                 if done and self.task.cfg["loop"].get("retrospective", True) and self.retro_worthwhile():
                     self.retrospective()
+                try:
+                    from .metacog.report import archive
+                    archive(st.dir, self.task.name)
+                except OSError:
+                    pass
                 self.phase("stopped", why)
                 return
             self.reload_live()
@@ -521,7 +555,8 @@ class Orchestrator:
         st["last_promoted"] = bool(promoted)
         # plateau signal: a worker that found the goal capped says so; two generations in a row stop
         ceil = [_short(c.get("report", {}).get("ceiling"), 160) for c in cands
-                if isinstance(c.get("report"), dict) and str(c["report"].get("ceiling") or "").strip()]
+                if isinstance(c.get("report"), dict) and str(c["report"].get("ceiling") or "").strip()
+                and self.ceiling_backed(c["report"])]
         st["ceiling_gens"] = 0 if promoted or not ceil else int(st["ceiling_gens"] or 0) + 1
         if ceil:
             st["ceiling_note"] = ceil[0]
@@ -536,6 +571,11 @@ class Orchestrator:
             st.journal_add({k: v for k, v in c.items() if k not in ("wt",)})
         self.write_journal_md()
         self.emit("gen_end", gen=gen, promoted=bool(promoted), champion=st["champion"])
+
+    def ceiling_backed(self, rep: dict) -> bool:
+        """A ceiling claim stops the task on the second report, so it must cite runs that exist."""
+        runs = [r for r in rep.get("ceiling_runs") or [] if isinstance(r, str) and r.strip()]
+        return any((self.state.dir / "runs" / f"{r.strip()}.json").exists() for r in runs)
 
     def workers_for(self, gen: int) -> int:
         """Adaptive width: sequential refinement wins on easy steps, breadth when stuck.
@@ -678,12 +718,15 @@ class Orchestrator:
                                    PLAN=idea.get("plan", ""), STATE_DIR=st.dir,
                                    EDITABLE=", ".join(cfg["task"]["editable"]),
                                    DEPS=cfg["env"].get("deps_file") or "(none)",
-                                   STEER_NEW=getattr(self, "_steer_new", "")),
+                                   STEER_NEW=getattr(self, "_steer_new", ""),
+                                   INTENT=getattr(self, "_anchor", "")),
                             wt, report_file=".arx_report.json",
-                            env={"ARX_PARENT_COMMIT": parent}, title=idea.get("title", ""))
+                            env={"ARX_PARENT_COMMIT": parent}, title=idea.get("title", ""),
+                            mc={"nudge": True, "anchor": getattr(self, "_anchor", "")})
             rep0 = res.report or {}
             max_turns = int(self.task.agent_cfg("worker").get("max_turns", 150))
-            if (res.ok and res.session_id and res.measurements < 2 and res.turns < max_turns // 4
+            if (res.ok and res.session_id and not res.hooked and not res.stuck   # else the Stop hook nudged in-session
+                    and res.measurements < 2 and res.turns < max_turns // 4
                     and str(rep0.get("result", "")).lower() != "improved"):
                 self.emit("agent_action", agent=aid, text="↻ nudged: measured too little before giving up")
                 more = run_agent(self.task, st, "worker", aid, NUDGE, wt, report_file=".arx_report.json",
@@ -695,7 +738,9 @@ class Orchestrator:
                 more.report = more.report or rep0 or None
                 res = more
             c["limited"] = res.limited
-            if not res.ok and not res.limited:
+            if res.stuck:
+                c["stuck"] = res.stuck     # metacognition ended it: a lost worker, not a harness failure
+            elif not res.ok and not res.limited:
                 d = self.diagnose("agent", f"worker {aid} failed: {_short(res.error, 120)}",
                                   f"error: {res.error}\nlast message: {res.text[-2000:]}\n"
                                   f"transcript: {st.dir / 'agents' / (aid + '.jsonl')}", wt, parent)
@@ -820,6 +865,7 @@ class Orchestrator:
             c[f"gate{tag}"] = s
             if tag == "A":
                 c["status"] = "win" if s["verdict"] == "win" else s["verdict"].split(":")[0]
+                self.pair_prediction(c, s)
             self.emit("gate", gate=tag, cand=c["id"], title=_short((c.get("report") or {}).get("title")
                                                                      or c["idea"].get("title"), 60),
                       mean=s["mean"], se=s["se"], verdict=s["verdict"])
@@ -827,6 +873,23 @@ class Orchestrator:
                 winners.append(c)
         winners.sort(key=lambda c: c[f"gate{tag}"]["mean"], reverse=True)
         return winners
+
+    def pair_prediction(self, c: dict, s: dict) -> None:
+        """Free calibration data: the worker's claim (dev delta, p_gate_win) and the idea's
+        prediction, paired with what gate A measured on unseen cases."""
+        rep = c.get("report") or {}
+        m = MEASURE_RX.search("overall " + str(rep.get("dev_delta") or ""))
+        try:
+            p = float(rep["p_gate_win"]) if rep.get("p_gate_win") not in (None, "") else None
+        except (TypeError, ValueError):
+            p = None
+        role = "merger" if c["idea"].get("kind") == "merge" else "worker"
+        mean = s.get("mean")
+        mc_append(mdir(self.state.dir) / "predictions.jsonl", {
+            "t": time.time(), "kind": "gate", "agent": c["id"], "role": role,
+            "model": self.task.agent_cfg(role).get("model", ""), "claimed": float(m.group(1)) if m else None,
+            "p_win": p, "predicts": c["idea"].get("predicts"), "delta": mean * 100 if mean is not None else None,
+            "se": (s.get("se") or 0) * 100, "won": s["verdict"] == "win"})
 
     # ---------------------------------------------------------------- 5. merge
     def merge_worthwhile(self, winners: list[dict]) -> bool:
@@ -840,6 +903,8 @@ class Orchestrator:
             ps = (c.get("gateA") or {}).get("profiles") or {}
             return max(ps, key=lambda p: (ps[p] or {}).get("mean") or 0, default=None)
         return len({best(w) for w in winners[:4]}) > 1
+
+    def merge(self, gen: int, winners: list[dict]) -> dict | None:
         st, cfg = self.state, self.task.cfg
         best, others = winners[0], winners[1:4]
         aid = f"g{gen}-merge"
@@ -936,16 +1001,23 @@ class Orchestrator:
         from .profile import LEARNED
         st = self.state
         LEARNED.mkdir(parents=True, exist_ok=True)
+        quarantine = mc_conf(self.task.cfg).get("lessons", "quarantine") == "quarantine"
         self.phase("retrospective", "distilling lessons into your skill library")
         try:
             res = run_agent(self.task, st, "retro", "retro",
                             prompt("retro", STATE_DIR=st.dir, WORKSPACE=self.root,
-                                   BASE=st["base_commit"], CHAMPION=st["champion"]),
+                                   BASE=st["base_commit"], CHAMPION=st["champion"], RUN=self.root.name,
+                                   STATUS="candidate" if quarantine else "validated", TODAY=time.strftime("%Y-%m-%d"),
+                                   REVIEW_BY=time.strftime("%Y-%m-%d", time.localtime(time.time() + 60 * 86400)),
+                                   LESSONS_RULE=LESSONS_RULE if quarantine else ""),
                             LEARNED, report_file=".arx_retro.json", title="retrospective")
             rep = res.report or {}
             (LEARNED / ".arx_retro.json").unlink(missing_ok=True)
             if rep.get("action") in ("created", "updated"):
                 self.emit("log", text=f"library skill {rep['action']}: {rep.get('skill')}")
+                mc_append(profile.HOME / "metacog" / "lessons.jsonl", {
+                    "t": time.time(), "skill": rep.get("skill"), "run": self.root.name, "action": rep["action"],
+                    "status": "candidate" if quarantine else "validated"})
         except Exception as e:
             self.emit("warn", text=f"retrospective failed: {e}")
 

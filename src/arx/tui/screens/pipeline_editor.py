@@ -18,6 +18,7 @@ from textual.widgets import DataTable, Input, Label, Select, Static, TextArea
 
 from ... import lead, library, pipeline
 from ...config import STATE_DIRNAME
+from ...metacog import guard
 from ...state import State
 from ...ui import ACCENT, BAD, OK, WARN
 from .. import data
@@ -73,6 +74,7 @@ class PipelineEditorScreen(Screen):
         with Vertical(id="pe"):
             yield Static("", id="pe-title", classes="screen-title")
             yield Static("", id="pe-flow", classes="muted")
+            yield Static("", id="pe-intent", classes="muted")
             with Horizontal(id="pe-body"):
                 yield GraphTable(id="pe-graph", cursor_type="row", zebra_stripes=False)
                 with VerticalScroll(id="pe-inspector"):
@@ -153,7 +155,26 @@ class PipelineEditorScreen(Screen):
         summ = self.p.get("summary") or ""
         qs = "".join(f"\n? {q}" for q in self.p.get("questions") or [])
         self.query_one("#pe-flow", Static).update(Text(f"{summ}\n{flow}{qs}".strip()))
+        self.show_intent()
         self.show_node(self.sel or (rows[0]["id"] if rows else None))
+
+    def show_intent(self) -> None:
+        """The intent card the run will be held to, and who verifies it; `/intent <correction>` edits it."""
+        it = guard.load(self.state.dir)
+        if not it:
+            self.query_one("#pe-intent", Static).update("")
+            return
+        from ... import providers
+        from ...config import CONFIG_NAME, default_task, find_task
+        from ...metacog import conf, verify
+        mc = conf((find_task(self.ws) if (self.ws / CONFIG_NAME).exists() else default_task(self.ws)).cfg)
+        own = providers.for_state(self.state.dir)
+        v = verify.service(own, mc.get("verify_service", "auto"))
+        who = "you" if it.get("confirmed_by") == "user" else "not yet: starting accepts it"
+        self.query_one("#pe-intent", Static).update(Text.assemble(
+            (guard.card(it), ""), (f"\nVerifier: {v.label} ({mc.get('verify', 'auto')})"
+                                   + (" · another model family" if v.id != own.id else ""), "dim"),
+            (f"  ·  confirmed: {who}  ·  /intent <correction> to edit", "dim")))
 
     def show_node(self, nid: str | None) -> None:
         n = pipeline.nodes(self.p or {}).get(nid or "")
@@ -330,6 +351,11 @@ class PipelineEditorScreen(Screen):
         if not msg or self.busy:
             return
         ev.input.value = ""
+        if msg.lower().startswith("/intent ") and guard.load(self.state.dir):
+            it = guard.load(self.state.dir)
+            guard.save(self.state.dir, {**it, "user_notes": list(it.get("user_notes") or []) + [msg[8:].strip()]})
+            self.show_intent()
+            return
         if self.state.running_pid():   # the running lead owns its session: it hears this on its next wake
             self.state.steer(msg)
             self._say(f"sent to the running lead: {msg[:80]}")
@@ -392,6 +418,9 @@ class PipelineEditorScreen(Screen):
             return
         if not self.state.running_pid():
             from ...task_cli import spawn
+            it = guard.load(self.state.dir)
+            if it and not it.get("confirmed_by"):
+                guard.confirm(self.state.dir, "user")       # launching from the review screen confirms it
             spawn(self.ws)
         self.app.open_run(self.ws)
 

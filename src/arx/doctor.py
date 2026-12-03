@@ -32,6 +32,19 @@ def _tracked(root: Path) -> list[str]:
         return [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and ".git" not in p.parts]
 
 
+def _metacog_line(task: Task) -> str:
+    """The capability line: what metacognition can do on this task's service."""
+    from . import providers
+    from .metacog import conf
+    m = conf(task.cfg)
+    if not m.get("enabled", True):
+        return "off"
+    if providers.for_state(task.state_dir).kind == "codex" or m.get("hooks") == "off":
+        return "detect-only on this service: notes arrive by interrupt + resume, protection by hash check"
+    return f"hooks (notes, checkpoints, protection, Stop gate) · verifier {m.get('verify')} · " \
+           f"{len(m.get('shadow') or [])} detector(s) in shadow"
+
+
 def doctor(task: Task, quick: bool = False) -> list[Check]:
     c: list[Check] = []
     cfg = task.cfg
@@ -45,6 +58,7 @@ def doctor(task: Task, quick: bool = False) -> list[Check]:
         c.append(Check("claude CLI", "ok", v))
     else:
         c.append(Check("claude CLI", "fail", f"`{binary}` not on PATH (install Claude Code)"))
+    c.append(Check("metacognition", "ok", _metacog_line(task)))
 
     brief = task.root / cfg["task"]["brief"]
     c.append(Check("task brief", "ok" if brief.exists() and brief.stat().st_size > 200 else "fail",

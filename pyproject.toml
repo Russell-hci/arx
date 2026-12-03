@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "arx-cli"
-version = "1.0.0"
+version = "2.0.0"
 description = "arx: a strong autoresearch loop for Claude Code: parallel agents hill-climb any verifiable task against an evaluator they cannot touch."
 readme = "README.md"
 requires-python = ">=3.11"

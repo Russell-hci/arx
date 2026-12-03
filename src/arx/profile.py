@@ -14,6 +14,7 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -247,9 +248,26 @@ def sandbox_available() -> bool:
     return platform.system() == "Linux" and bool(shutil.which("bwrap")) and bool(shutil.which("socat"))
 
 
+def hooks(task_cfg: dict) -> dict:
+    """arx's metacognition hooks (metacog/hook.py, stdlib only, started with -S for speed). Passed with
+    --settings, which loads in the isolated profile and on your own config alike; a service that
+    ignores them (Codex) falls back to interrupt + resume."""
+    m = task_cfg.get("metacog") or {}
+    if not m.get("enabled", True) or m.get("hooks", "auto") == "off":
+        return {}
+    hook = Path(__file__).parent / "metacog" / "hook.py"
+    cmd = lambda ev: {"type": "command", "command": f'"{sys.executable}" -S "{hook}" {ev}', "timeout": 10}
+    return {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [cmd("PreToolUse")]}],
+                      "PostToolUse": [{"matcher": "*", "hooks": [cmd("PostToolUse")]}],
+                      "Stop": [{"hooks": [cmd("Stop")]}],
+                      "PreCompact": [{"hooks": [cmd("PreCompact")]}],
+                      "SessionStart": [{"matcher": "compact", "hooks": [cmd("SessionStart")]}]}}
+
+
 def agent_flags(task_cfg: dict, role_cfg: dict, workspace: Path) -> list[str]:
     """Autonomy, leanness, caching and routing flags for one agent process."""
     cfg = load()
+    settings = hooks(task_cfg)
     mode = cfg.get("mode", "standard")
     # Same task-level prompt prefix across parallel agents -> prompt-cache hits.
     flags = ["--strict-mcp-config", "--exclude-dynamic-system-prompt-sections"]
@@ -261,11 +279,13 @@ def agent_flags(task_cfg: dict, role_cfg: dict, workspace: Path) -> list[str]:
     if mode == "sandboxed":
         # OS-level sandbox (Seatbelt / bubblewrap): bash runs without prompts but can only
         # write inside the workspace + caches, and reach package registries.
-        flags += ["--settings", json.dumps({"sandbox": {
+        settings["sandbox"] = {
             "enabled": True, "autoAllowBashIfSandboxed": True, "failIfUnavailable": True,
             "allowUnsandboxedCommands": False,
             "filesystem": {"allowWrite": [str(workspace), "~/.cache", "~/.local/share/uv", "/tmp", str(LEARNED)]},
-            "network": {"allowedDomains": cfg.get("allowed_domains", DEFAULT_DOMAINS)}}})]
+            "network": {"allowedDomains": cfg.get("allowed_domains", DEFAULT_DOMAINS)}}
+    if settings:
+        flags += ["--settings", json.dumps(settings)]
     if role_cfg.get("effort"):
         flags += ["--effort", role_cfg["effort"]]
     if not isolated():

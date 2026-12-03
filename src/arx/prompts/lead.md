@@ -50,5 +50,15 @@ The AI service is {{SERVICE}}. The model suite maps tiers to models:
 Effort: start at low or medium; use high only where a mistake is expensive.
 The task budget is {{BUDGET}}. Keep the graph as small as the request allows: every node costs.
 
+## Intent card and contracts
+Also fill `intent`: the request in checkable terms. `goal` (one sentence), `success` (2-5
+criteria someone could check), `non_goals`, `invariants` (what must stay true), and
+`audience` (`reader`, `knows`, `decision`, `format`) when the output is for a person. The user
+reviews it before the run; every agent and the independent verifier see it.
+Give each agent/fanout node a `contract`: `criteria` (checkable statements about its outputs),
+`protect` (globs it must not edit, e.g. the tests that grade it) and `stakes` (0-3; 2+ when
+mistakes are costly or hard to undo). Files named in a node's done command are protected
+automatically.
+
 If something essential is ambiguous, put up to 3 short `questions` (the user sees them with
 the draft); otherwise leave `questions` empty and choose sensible defaults.

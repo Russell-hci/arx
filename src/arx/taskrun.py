@@ -17,6 +17,7 @@ from pathlib import Path
 from . import lead, pipeline, presets, providers
 from .agents import run_agent
 from .config import CONFIG_NAME, Task
+from .metacog import conf as mc_conf, guard, incident, mdir, read as mc_read, verify
 from .state import State
 
 PARALLEL = {"frugal": 1, "balanced": 2, "thorough": 3, "max": 4}
@@ -38,6 +39,7 @@ class TaskRunner:
         self.prov = providers.for_state(state.dir)
         self.notes: dict[str, str] = dict(state["node_notes"] or {})
         self._warned_budget = bool(state["budget_warned"])
+        self.mc = mc_conf(task.cfg)
 
     # ------------------------------------------------------------------ state helpers
     @property
@@ -80,6 +82,9 @@ class TaskRunner:
         st["phase"] = "running"
         st.emit("phase", phase="running", detail="pipeline")
         st["started_at"] = st["started_at"] or time.time()
+        self.ensure_intent()
+        if self.mc.get("snapshots", True) and not st["task_snap"]:
+            st["task_snap"] = guard.snapshot(self.root, "task-start")
         for nid, s in self.status.items():      # a crashed run: running nodes start again
             if s == "running":
                 self.set_status(nid, "pending", "restarted after a crash")
@@ -253,6 +258,22 @@ class TaskRunner:
         self.state["trigger_marks"] = marks
         self.state["trigger_fired"] = fired
 
+    def ensure_intent(self) -> None:
+        """The intent card is confirmed in the review screen (or by `task new`); an unattended start
+        asks with a deadline and auto-accepts, like the red-team question."""
+        st = self.state
+        it = guard.load(st.dir) or guard.save(st.dir, guard.draft(st["request"] or (pipeline.load(st.dir) or {}).get("task", "")))
+        if it.get("confirmed_by"):
+            return
+        if guard.auto(st):
+            guard.confirm(st.dir, "flag")
+            return
+        from .orchestrator import ASK_S
+        ans = st.ask("INTENT", guard.card(it) + "\nAnswer ok, or send a correction (Steer chat or "
+                     "`arx task answer intent \"…\"`).", float(mc_conf(self.task.cfg).get("intent_wait_s", ASK_S)),
+                     kind="intent_ask")
+        guard.confirm(st.dir, "user" if ans else "timeout", ans)
+
     def finish_node(self, nid: str, status: str, note: str) -> None:
         self.notes[nid] = note[-1500:]
         self.state["node_notes"] = self.notes
@@ -302,9 +323,43 @@ class TaskRunner:
             st["lead_questions"] = qs
             st.emit("needs_human", text=a.get("question", "")[:300])
         elif op == "finish":
-            st["finish"] = a.get("why") or note or "the lead finished the task"
+            why = a.get("why") or note or "the lead finished the task"
+            if not self.accepted(why):
+                return
+            st["finish"] = why
             if any(self._is_loop(n) and s == "running" for n, s in self.status.items()):
                 (st.dir / "STOP").write_text("lead finished")
+
+    def accepted(self, why: str) -> bool:
+        """Task-level acceptance: before `finish` is honoured, a verifier checks the outputs against the
+        intent card. A failure wakes the lead with the findings; after two failures the finish is honoured
+        but marked (a warning, and the pipeline is not kept for reuse)."""
+        st = self.state
+        fails = int(st["acceptance_fails"] or 0)
+        if self.mc.get("verify", "auto") == "off":
+            return True
+        if fails >= 2:
+            st.emit("warn", text="finished without passing the acceptance check")
+            return True
+        it = guard.load(st.dir) or {}
+        p = pipeline.load(st.dir) or {"nodes": []}
+        outs = [o for n in p["nodes"] for o in (n.get("outputs") or []) + [x for j in n.get("jobs") or []
+                                                                          for x in j.get("outputs") or []]]
+        diff, _ = verify.node_diff(self.root, st["task_snap"])
+        summary = "\n".join(f"- {n['id']} ({n.get('title', '')}): {self.status.get(n['id'], 'pending')}"
+                            for n in p["nodes"])
+        v = verify.run(self.task, st, "accept", "the whole task", f"{st['request'] or p.get('task', '')}\n\n"
+                       f"The lead says it is finished: {why}\nSteps:\n{summary}",
+                       list(it.get("success") or []) + ["the user's request is met"] +
+                       ([f"fits the audience: {it['audience']}"] if it.get("audience") else []),
+                       [o for o in dict.fromkeys(outs) if (self.root / o).exists()], diff, "strong")
+        st["acceptance"] = "failed" if v["verdict"] == "fail" else "passed"
+        if v["verdict"] == "fail":
+            st["acceptance_fails"] = fails + 1
+            self.wake("the acceptance check failed", "An independent check of the outputs against the intent "
+                      "card found:\n" + verify.findings_text(v) + "\nPatch the pipeline to fix it, or ask the user.")
+            return False
+        return True
 
     def _is_loop(self, nid: str) -> bool:
         return pipeline.nodes(pipeline.load(self.state.dir) or {"nodes": []}).get(nid, {}).get("type") == "loop"
@@ -362,7 +417,10 @@ class TaskRunner:
 
     def run_agent_node(self, n: dict, aid: str, job: str, outputs: list[str], done: dict,
                        title: str = "") -> tuple[str, str]:
+        """Snapshot → agent → done-check → protection check → independent verifier, with one fix
+        round (one effort level up) that gets only the failure or the verifier's findings."""
         from .orchestrator import prompt
+        mc, st, title = self.mc, self.state, title or n.get("title", aid)
         effort = n.get("effort", "")
         ov = {"model": pipeline.model_for(n.get("tier") or "standard"), "effort": effort,
               "max_usd": n.get("budget_usd")}
@@ -372,25 +430,59 @@ class TaskRunner:
         files = done.get("files") or outputs
         if files:
             done_txt.append("these files exist: " + ", ".join(files))
-        msg = prompt("node", REQUEST=(pipeline.load(self.state.dir) or {}).get("task", ""),
-                     TITLE=title or n.get("title", aid), TASK=job, INPUTS=self.inputs(n),
+        c = n.get("contract") or {}
+        snap = guard.snapshot(self.root, f"{aid}-{int(time.time())}") if mc.get("snapshots", True) else None
+        if snap:
+            st["node_snaps"] = {**(st["node_snaps"] or {}), aid: snap}
+        protect = guard.protect_globs(self.root, n, done) if mc.get("protect", True) else []
+        before = guard.hashes(self.root, protect)
+        anchor = guard.render(guard.load(st.dir))
+        msg = prompt("node", REQUEST=(pipeline.load(st.dir) or {}).get("task", ""),
+                     TITLE=title, TASK=job, INPUTS=self.inputs(n),
                      OUTPUTS="\n".join(f"- {o}" for o in outputs) or "(see your step)",
-                     DONE=" and ".join(done_txt) or "your step is complete", FEEDBACK="")
-        res = run_agent(self.task, self.state, "node", f"n-{aid}", msg, self.root, overrides=ov,
-                        title=title or n.get("title", aid))
+                     DONE=" and ".join(done_txt) or "your step is complete", FEEDBACK="", INTENT=anchor,
+                     CONTRACT=("\n## Acceptance criteria (an independent verifier checks these)\n"
+                               + "\n".join(f"- {x}" for x in c["criteria"]) + "\n") if c.get("criteria") else "")
+        final = not self.downstream(pipeline.load(st.dir) or {"nodes": []}, n["id"])
+        kw = {"overrides": ov, "title": title, "mc": {"protect": guard.ALWAYS, "protect_files": list(before),
+                                                      "require_files": files, "anchor": anchor}}
+        res = run_agent(self.task, st, "node", f"n-{aid}", msg, self.root, **kw)
         self.add_cost(n["id"], res.cost)
-        ok, why = self.check_done(done, outputs) if res.ok else (False, res.error or "the agent failed")
-        if not ok and res.session_id and not res.limited:
-            ov["effort"] = EFFORT_UP.get(effort, "high")      # one retry, one effort level up
-            self.state.emit("agent_action", agent=f"n-{aid}", text=f"↻ done-check failed, retrying: {why[:100]}")
-            more = run_agent(self.task, self.state, "node", f"n-{aid}",
-                             f"[arx] The done check failed: {why}\nFix it, check again yourself, then stop.",
-                             self.root, overrides=ov, resume=res.session_id, title=title or n.get("title", aid))
-            self.add_cost(n["id"], more.cost)
-            res = more
-            ok, why = self.check_done(done, outputs) if res.ok else (False, res.error or "the agent failed")
-        note = (res.text or "")[-1200:]
+        for attempt in (0, 1):
+            ok, why = self.judge_node(n, aid, title, job, outputs, done, res, snap, before, protect, final)
+            if ok or attempt or not res.session_id or res.limited or res.stuck:
+                break
+            ov["effort"] = EFFORT_UP.get(effort, "high")      # one fix round, one effort level up
+            st.emit("agent_action", agent=f"n-{aid}", text=f"↻ check failed, retrying: {why[:100]}")
+            res = run_agent(self.task, st, "node", f"n-{aid}", f"[arx] The check failed: {why}\n"
+                            "Fix it, check again yourself, then stop.", self.root, resume=res.session_id, **kw)
+            self.add_cost(n["id"], res.cost)
+        defects = [d for d in mc_read(mdir(st.dir) / "defects.jsonl") if d.get("agent") == f"n-{aid}"]
+        note = (res.text or "")[-1200:] + "".join(f"\n[defect reported] {d['path']}: {d['why']}" for d in defects)
         return ("done", note) if ok else ("failed", f"{why}\n{note}")
+
+    def judge_node(self, n, aid, title, job, outputs, done, res, snap, before, protect, final) -> tuple[bool, str]:
+        if not res.ok:
+            return False, res.error or "the agent failed"
+        bad = guard.changed(self.root, before, protect)
+        if bad:                       # protected files changed anyway (a non-hook service, a script): undo
+            if snap:
+                guard.restore(self.root, snap, bad)
+            self.state.emit("mc_block", agent=f"n-{aid}", trigger="protect", detail=", ".join(bad)[:300])
+            incident(self.state, "protect", f"n-{aid}", "changed protected files: " + ", ".join(bad))
+            return False, ("these files are protected (acceptance checks or intent) and were restored: "
+                           + ", ".join(bad) + ". Use `arx note defect <path> \"why\"` if one is wrong.")
+        ok, why = self.check_done(done, outputs)
+        if not ok:
+            return ok, why
+        diff, changed = verify.node_diff(self.root, snap)
+        if verify.wanted(self.mc.get("verify", "auto"), n, final, changed, res.level >= 2):
+            tier = n.get("tier") or "standard"
+            v = verify.run(self.task, self.state, aid, title, job, (n.get("contract") or {}).get("criteria") or [],
+                           outputs, diff, tier)
+            if v["verdict"] == "fail":
+                return False, "an independent check found:\n" + verify.findings_text(v)
+        return True, ""
 
     def run_fanout(self, n: dict) -> tuple[str, str]:
         jobs = n.get("jobs") or []
@@ -471,6 +563,9 @@ class TaskRunner:
 
 
 def answer(state_dir: Path, nid: str, text: str) -> None:
+    if nid.lower() in ("intent", "redteam"):      # the setup questions (State.ask)
+        Path(state_dir, f"{nid.upper()}_ANSWER").write_text(text.strip() + "\n")
+        return
     d = Path(state_dir) / "answers"
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{nid}.txt").write_text(text.strip() + "\n")

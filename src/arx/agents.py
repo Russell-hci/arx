@@ -30,6 +30,7 @@ from pathlib import Path
 
 from . import profile, providers, usage
 from .config import Task
+from .metacog.engine import NUDGE as _MC_NUDGE, Engine
 from .state import State
 
 COMPACT_FOCUS = (
@@ -66,6 +67,9 @@ class AgentResult:
     limited: bool = False      # hit a subscription usage limit (wait for the reset; never diagnose)
     tokens: dict = field(default_factory=dict)   # {model: {input, cache_read, cache_write, output}}
     window_pct: float | None = None              # change in the 5-hour window while it ran
+    stuck: str = ""            # metacognition ended the agent (ladder L5): why
+    hooked: bool = False       # arx's hooks ran in this session (in-session gates were live)
+    level: int = 0             # highest metacognition ladder level used
 
 
 TRANSIENT_RX = re.compile(r"rate.?limit|overloaded|\b(429|529|50[234])\b|ECONNRESET|ETIMEDOUT|network|"
@@ -81,6 +85,7 @@ class _Seg:
     killed_timeout: bool = False
     stderr: str = ""
     returncode: int | None = None
+    mc: tuple[str, str] | None = None     # the metacog engine's request: resume | compact | end
     peak_ctx: float = 0.0
     measurements: int = 0
     first_pct: float | None = None
@@ -134,7 +139,8 @@ def _ctx_tokens(usage: dict) -> int:
 class AgentRunner:
     def __init__(self, task: Task, state: State, role: str, agent_id: str, cwd: Path,
                  env: dict | None = None, title: str = "", extra_args: list | None = None,
-                 max_turns: int | None = None, overrides: dict | None = None):
+                 max_turns: int | None = None, overrides: dict | None = None,
+                 provider: providers.Provider | None = None):
         self.task, self.state, self.role, self.id, self.cwd, self.title = task, state, role, agent_id, cwd, title
         self.a = {**task.agent_cfg(role), **{k: v for k, v in (overrides or {}).items() if v not in (None, "")}}
         if max_turns:
@@ -152,11 +158,12 @@ class AgentRunner:
         self.max_compactions = int(comp.get("max_compactions", 6))
         self.env = {**os.environ, **profile.agent_env(), **(env or {}),
                     "ARX_TASK_ROOT": str(task.root), "ARX_STATE_DIR": str(task.state_dir),
+                    "ARX_AGENT_ID": agent_id, "ARX_ROLE": role,
                     "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": str(int(self.ceiling * 100)),
                     # tool output is the biggest per-turn growth: cap it
                     "BASH_MAX_OUTPUT_LENGTH": os.environ.get("BASH_MAX_OUTPUT_LENGTH", "12000"),
                     "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")}
-        self.provider = providers.for_state(state.dir)
+        self.provider = provider or providers.for_state(state.dir)
         self.env = providers.env(self.provider, self.env,
                                  providers.resolve(self.provider, self.a.get("model", ""), "")[0])
         if role in SHORT_LIVED or self.a.get("cache_ttl") == "5m":
@@ -165,6 +172,7 @@ class AgentRunner:
         self.report_file: str | None = None
         self._spent_here = 0.0
         self.deadline = time.time() + float(self.a.get("timeout_min", 60)) * 60
+        self.mc = Engine(self)
 
     # ------------------------------------------------------------------ command
     def _cmd(self, prompt: str, resume: str | None, max_turns: int) -> list[str]:
@@ -184,7 +192,8 @@ class AgentRunner:
         if resume:
             cmd += ["--resume", resume]
         role_cfg = {**self.a, "model": model, "effort": effort}
-        return (cmd + profile.agent_flags(self.task.cfg, role_cfg, self.task.root) + list(self.ac.get("extra_args", []))
+        return (cmd + profile.agent_flags(self.task.cfg, role_cfg, self.task.root)
+                + list(self.ac.get("extra_args", []))
                 + self.extra)
 
     def _budget_left(self) -> float | None:
@@ -269,8 +278,10 @@ class AgentRunner:
                     if mid not in seen_msgs:
                         seen_msgs.add(mid)
                         seg.turns += 1
+                        self.mc.turn(self._turns_before + seg.turns)
                     for blk in msg.get("content", []) or []:
                         if blk.get("type") == "tool_use":
+                            self.mc.tool_use(blk)
                             inp = blk.get("input", {}) or {}
                             if blk.get("name") == "Bash" and CHECKPOINT_RX.search(inp.get("command", "")):
                                 pending_checkpoint.add(blk.get("id", ""))
@@ -278,6 +289,7 @@ class AgentRunner:
                             self.state.emit("agent_action", agent=self.id, turns=seg.turns, ctx=ctx,
                                             text=_summarize_tool(blk.get("name", ""), inp))
                         elif blk.get("type") == "text" and blk.get("text", "").strip():
+                            self.mc.text()
                             self.state.emit("agent_action", agent=self.id, turns=seg.turns, ctx=ctx,
                                             text="› " + " ".join(blk["text"].split())[:110])
                     if watch_ctx and ctx >= self.hard and not interrupted.is_set():
@@ -287,6 +299,8 @@ class AgentRunner:
                         interrupt()
                 elif t == "user":
                     for blk in (ev.get("message", {}).get("content", []) or []):
+                        if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                            self.mc.tool_result(blk)
                         if (isinstance(blk, dict) and blk.get("type") == "tool_result"
                                 and blk.get("tool_use_id") in pending_checkpoint):
                             pending_checkpoint.discard(blk.get("tool_use_id"))
@@ -298,6 +312,9 @@ class AgentRunner:
                                 interrupt()
                 elif t == "result":
                     seg.result = ev
+                if self.mc.want and watch_ctx and not interrupted.is_set():
+                    seg.mc, self.mc.want = self.mc.want, None
+                    interrupt()
         proc.wait()
         ACTIVE.discard(proc)
         timer.cancel()
@@ -306,6 +323,16 @@ class AgentRunner:
         if seg.result and seg.result.get("session_id"):
             seg.session_id = seg.result["session_id"]
         return seg
+
+    def _anchor(self) -> str:
+        """The intent/role anchor that must survive compaction; also snapshotted for offline checks."""
+        a = self.mc.agent.get("anchor", "")
+        snap = self.mc.dir / "snapshots" / f"{self.id}-{int(time.time())}.json"
+        snap.parent.mkdir(parents=True, exist_ok=True)
+        snap.write_text(json.dumps({"agent": self.id, "title": self.title, "best": self.mc.w.best,
+                                    "measurements": self.mc.w.measurements, "report_file": self.report_file,
+                                    "anchor": a}))
+        return f"\n\n{a}" if a else ""
 
     # ------------------------------------------------------------------ full run
     def run(self, prompt: str, report_file: str | None = None, resume: str | None = None) -> AgentResult:
@@ -318,6 +345,7 @@ class AgentRunner:
         if report_file:
             (self.cwd / report_file).unlink(missing_ok=True)
         turns_left = int(self.a.get("max_turns", 100))
+        self._turns_before = 0
         session, msg = resume, prompt
         self._spent_here = 0.0
         left = self._budget_left()
@@ -349,6 +377,7 @@ class AgentRunner:
             session = seg.session_id or session
             turns_left -= seg.turns
             res.turns += seg.turns
+            self._turns_before = res.turns
             res.peak_ctx = max(res.peak_ctx, seg.peak_ctx)
             res.measurements += seg.measurements
             account(seg)
@@ -357,28 +386,41 @@ class AgentRunner:
                 if isinstance(seg.result.get("structured_output"), dict):
                     res.report = seg.result["structured_output"]
             self._spent_here = res.cost
-            can_continue = (seg.compact_requested and not seg.killed_timeout and session
-                            and turns_left > 0 and res.compactions < self.max_compactions
+            want = seg.mc[0] if seg.mc else ""
+            if want in ("resume", "compact") and seg.result and not seg.result.get("is_error"):
+                want = ""                     # it finished on its own first: nothing left to steer
+            if want == "end":
+                res.stuck = seg.mc[1]
+            can_continue = ((seg.compact_requested or want in ("resume", "compact")) and not seg.killed_timeout
+                            and session and turns_left > 0 and res.compactions < self.max_compactions
                             and time.time() < self.deadline)
             if not can_continue:
                 if seg.killed_timeout:
                     res.error = "timed out"
+                elif res.stuck:
+                    res.error = f"stuck: {res.stuck[:200]}"
                 elif seg.result and seg.result.get("is_error"):
                     res.error = f"{seg.result.get('subtype', 'error')}: {(seg.result.get('result') or '')[:200]}"
                 elif seg.returncode not in (0, None) and not seg.result and not seg.compact_requested:
                     res.error = f"exit {seg.returncode}: {seg.stderr.strip()[-300:]}"
                 res.ok = bool(seg.result) and not seg.result.get("is_error", False)
                 break
+            if want == "resume" and not seg.compact_requested:   # deliver notes without compacting
+                res.compactions += 1          # bounded together with compactions
+                msg = self.mc.resume_message()
+                continue
             # --- compact the same session, then continue it
-            comp = self._segment(COMPACT_FOCUS, session, 1, watch_ctx=False)
+            anchor = self._anchor()
+            comp = self._segment(COMPACT_FOCUS + anchor, session, 1, watch_ctx=False)
             session = comp.session_id or session
             account(comp)
             self._spent_here = res.cost
             res.compactions += 1
             st.emit("agent_compact", agent=self.id, n=res.compactions)
-            msg = CONTINUE
+            msg = self.mc.resume_message(seg.mc[1] if want == "compact" else CONTINUE + anchor)
         res.session_id = session or ""
         res.seconds = time.time() - t0
+        res.hooked, res.level = self.mc.hooked, self.mc.level
         if res.report is None and report_file and (self.cwd / report_file).exists():
             try:
                 res.report = json.loads((self.cwd / report_file).read_text())
@@ -399,7 +441,7 @@ class AgentRunner:
                 usage.record(st.dir, r)
         if first_pct is not None and last_pct is not None:
             res.window_pct = max(0.0, last_pct - first_pct)
-        st.add_usage(self.id, self.role, res.cost, res.tokens, res.window_pct)
+        st.add_usage(self.id, self.role, res.cost, res.tokens, res.window_pct, service=self.provider.id)
         st.emit("agent_end", agent=self.id, status="ok" if res.ok else ("limited" if res.limited else "error"),
                 cost=res.cost, turns=res.turns, seconds=res.seconds, error=res.error, compactions=res.compactions,
                 peak_ctx=res.peak_ctx, window_pct=res.window_pct, tokens=res.tokens)
@@ -414,26 +456,32 @@ def _caps(task: Task) -> tuple[float, float]:
 def run_agent(task: Task, state: State, role: str, agent_id: str, prompt: str, cwd: Path,
               report_file: str | None = None, env: dict | None = None,
               resume: str | None = None, title: str = "", extra_args: list | None = None,
-              max_turns: int | None = None, overrides: dict | None = None) -> AgentResult:
+              max_turns: int | None = None, overrides: dict | None = None,
+              provider: providers.Provider | None = None, mc: dict | None = None) -> AgentResult:
     """Run an agent. Before every launch the usage governor waits while the run is over a
     usage cap (5-hour window / weekly limit). Transient API failures are retried with backoff
-    by resuming the same session; a usage-limit failure waits for the reset, then resumes."""
-    total_cost, res, tokens = 0.0, None, {}
+    by resuming the same session; a usage-limit failure waits for the reset, then resumes.
+    `provider` overrides the task's service (the cross-family verifier); `mc` configures the
+    metacognition engine for this agent (protect, require_files, anchor, nudge)."""
+    total_cost, res, tokens, level = 0.0, None, {}, 0
     window = 0.0
     attempt, waits, limit_waits = 0, [0, 60, 300, 900], 0
     while True:
         five, week = _caps(task)
-        on_plan = providers.for_state(state.dir).id == providers.DEFAULT
+        on_plan = (provider or providers.for_state(state.dir)).id == providers.DEFAULT
         if on_plan and not usage.wait_until_allowed(state, five, week):
             res = res or AgentResult(ok=False, error="stopped while waiting for the usage window")
             break
         cont = attempt > 0 and res is not None and res.session_id
-        res = AgentRunner(task, state, role, agent_id, cwd, env, title, extra_args, max_turns, overrides).run(
+        runner = AgentRunner(task, state, role, agent_id, cwd, env, title, extra_args, max_turns, overrides, provider)
+        runner.mc.configure(report_file, **(mc or {}))
+        res = runner.run(
             prompt if not cont else "[harness] The previous attempt was interrupted (API error or usage "
             "limit). Continue exactly where you left off.", report_file,
             resume if not cont else res.session_id)
         total_cost += res.cost
         window += res.window_pct or 0.0
+        level = max(level, res.level)
         for m, u in res.tokens.items():
             acc = tokens.setdefault(m, {k: 0 for k in u})
             for k, v in u.items():
@@ -447,14 +495,11 @@ def run_agent(task: Task, state: State, role: str, agent_id: str, prompt: str, c
         attempt += 1
         state.emit("agent_action", agent=agent_id, text=f"⏳ transient error, retrying in {waits[attempt]}s")
         time.sleep(waits[attempt])
-    res.cost, res.tokens, res.window_pct = total_cost, tokens, window or res.window_pct
+    res.cost, res.tokens, res.window_pct, res.level = total_cost, tokens, window or res.window_pct, level
     return res
 
 
-NUDGE = ("[harness] You stopped after very little measurement. Agents give up too early far more "
-         "often than ideas are truly dead. Before concluding: inspect the worst cases of your last "
-         "run, try at least two substantially different variants of the idea, and measure each with "
-         "`arx compare`. Then rewrite the hand-off file.")
+NUDGE = "[harness] " + _MC_NUDGE     # post-exit fallback when the Stop hook could not run
 
 
 def kill_all() -> None:

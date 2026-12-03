@@ -9,7 +9,8 @@ on one idea, each in its own git worktree at the parent solution. Your assignmen
 2. Read the editable code: {{EDITABLE}}
 
 ## Tools (use them constantly — they are fast and save you guessing)
-- `arx compare [--n N]` — paired comparison of your working tree vs the parent:
+- `arx compare [--n N] [--expect "+2%"]` — paired comparison of your working tree vs the parent
+  (`--expect`: optional, your predicted delta; a big miss gets pointed out so you can rethink):
   fresh random cases across all profiles (metric engine) or a blind judge panel
   using RUBRIC.md (judge engine). This is your ground truth.
 - `arx eval [--n N] [--profile P]` — score your working tree (metric), or a strict
@@ -43,14 +44,18 @@ Write `.arx_report.json` in the worktree root, then stop:
 {"title": "short name of what you actually did", "result": "improved|no_gain|failed",
  "dev_delta": "+x.x% ± y.y (from your last compare)",
  "summary": "what you changed", "learnings": "what you learned that others should know",
- "ceiling": ""}
+ "p_gate_win": 0.5, "ceiling": "", "ceiling_runs": []}
 ```
+`p_gate_win`: your probability (0-1) that this change wins the real gate on unseen cases. It is
+scored against the gate, so be calibrated rather than hopeful.
 Set `"ceiling"` to one sentence only if you have evidence that the goal itself can't move much
 further this way (for example, the judges or the metric no longer reward what is left to improve).
-Leave it empty otherwise. Two such reports in a row stop the task, so don't use it lightly.
+Leave it empty otherwise. Two such reports in a row stop the task, so don't use it lightly, and
+list the run ids that show it in `ceiling_runs` (a claim without existing runs is ignored).
 
 ## Your assignment
 You are researcher {{AGENT}} in generation {{GEN}}; parent commit {{PARENT}}.
 Idea: {{TITLE}}
 Hypothesis: {{HYPOTHESIS}}
 Plan: {{PLAN}}
+{{INTENT}}

@@ -138,9 +138,15 @@ def expand(p: dict) -> tuple[dict, list[str]]:
 
 # ------------------------------------------------------------------ retro
 def retro(state_dir: Path, p: dict, why: str, status: dict, request: str, spent: str = "") -> Path | None:
-    """Keep a pipeline that worked: it finished, nothing failed, and it had at least two nodes."""
+    """Keep a pipeline that worked: it finished, nothing failed, it had at least two nodes, and its
+    outputs did not fail the acceptance check."""
     if not (why.startswith("finished") or why == "all nodes finished"):
         return None
+    try:
+        if json.loads((Path(state_dir) / "state.json").read_text()).get("acceptance") == "failed":
+            return None
+    except (OSError, ValueError):
+        pass
     work = [n for n in p.get("nodes", []) if n.get("type") != "trigger"]
     if len(work) < 2 or any(status.get(n["id"]) in ("failed", "stopped") for n in work):
         return None

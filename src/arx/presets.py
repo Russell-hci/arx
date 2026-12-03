@@ -86,6 +86,9 @@ def step_down(name: str) -> str:
     return ORDER[max(0, ORDER.index(n) - 1)]
 
 
+VERIFY = {"frugal": "final", "balanced": "auto", "thorough": "auto", "max": "always"}
+
+
 def overrides(name: str) -> dict:
     """Config overrides (same shape as arx.toml) for a preset."""
     n = normalize(name)
@@ -96,7 +99,8 @@ def overrides(name: str) -> dict:
         model, effort = spec[0], spec[1]
         agents[role] = {"model": model, "effort": effort, "advisor": spec[2] if len(spec) > 2 else ""}
     return {"loop": {"profile": n, **_LOOP[n]}, "agents": agents,
-            "setup": {"redteam_depth": REDTEAM_DEPTH[n], "redteam_rounds": REDTEAM_ROUNDS[n]}}
+            "setup": {"redteam_depth": REDTEAM_DEPTH[n], "redteam_rounds": REDTEAM_ROUNDS[n]},
+            "metacog": {"verify": VERIFY[n]}}
 
 
 def judge_panel(name: str, complexity: int) -> tuple[int, int, int]:

@@ -39,6 +39,8 @@ from .remote_cli import serve as serve_cmd
 app.add_typer(auth_app, name="auth")
 app.add_typer(task_app, name="task")
 app.add_typer(notify_app, name="notify")
+metacog_app = typer.Typer(no_args_is_help=True, help="Metacognition telemetry: what fired, what it cost, how calibrated.")
+app.add_typer(metacog_app, name="metacog")
 app.command("ls")(ls)
 app.command("serve")(serve_cmd)
 app.command("remote")(remote_cmd)
@@ -322,6 +324,8 @@ def start(
                                                 "(default: the last one you picked; see `arx auth`)."),
     redteam: Optional[bool] = typer.Option(None, "--redteam/--no-redteam",
                                            help="Force red-team on or off (default: only if intake flags a gameable goal)."),
+    intent: str = typer.Option("ask", "--intent", help="ask: the intent card waits up to 10 min for your ok, "
+                               "then auto-accepts | auto: accept it at once (CI, benchmarks)."),
     foreground: bool = typer.Option(False, "--foreground", help="Run in this terminal with plain logs (CI)."),
     no_watch: bool = typer.Option(False, "--no-watch", help="Start in the background and return."),
 ):
@@ -345,7 +349,7 @@ def start(
         request = Path(request[1:]).read_text()
     ws = prepare_run(request, paths or [Path.cwd()], workspace,
                      {"workers": workers, "hours": hours, "budget": budget, "model": model,
-                      "profile": profile_, "provider": provider,
+                      "profile": profile_, "provider": provider, "intent": intent if intent == "auto" else None,
                       "redteam": None if redteam is None else ("on" if redteam else "off")})
     provs.remember(provider)
     args = ["--setup"]
@@ -622,7 +626,9 @@ def eval_cmd(n: Optional[int] = typer.Option(None, "--n"), profile: Optional[str
 @app.command()
 def compare(n: Optional[int] = typer.Option(None, "--n"),
             against: Optional[str] = typer.Option(None, "--against", help="commit/branch (default: your parent)"),
-            repeats: int = typer.Option(1, "--repeats")):
+            repeats: int = typer.Option(1, "--repeats"),
+            expect: Optional[str] = typer.Option(None, "--expect", help="your predicted delta, e.g. +2% (logged)"),
+            p_win: Optional[float] = typer.Option(None, "--p-win", help="your probability that it wins (logged)")):
     """(agent tool) Paired comparison vs your parent: same fresh cases (metric) or blind judges (judge)."""
     from .evaluator import fmt_delta, fresh_seeds, paired, run_matrix
     task, local = find_task(), _local_root()
@@ -653,7 +659,7 @@ def compare(n: Optional[int] = typer.Option(None, "--n"),
     n = n or int(task.cfg["eval"]["dev_n"])
     mat = run_matrix(task, {"ref": ref, "new": local}, fresh_seeds(task, repeats), n)
     s = paired(task, mat["ref"], mat["new"])
-    rid = _save_run(task, "compare", {"ref": ref, "stats": s,
+    rid = _save_run(task, "compare", {"ref": ref, "stats": s, "expect": expect, "p_win": p_win,
                                        "results": {k: {p: [r.to_dict() for r in rs] for p, rs in v.items()}
                                                    for k, v in mat.items()}})
     t = Table(box=box.SIMPLE_HEAD, title=f"compare {rid}: working tree vs {ref[:7]}", title_justify="left")
@@ -704,6 +710,79 @@ def inspect(run_id: str, worst: int = typer.Option(8, "--worst")):
                 if b["stderr_tail"] and not b["ok"]:
                     con.print(f"  [dim]stderr:[/]\n{b['stderr_tail']}")
         con.print("[dim]reproduce a case set: arx eval --profile P --seed S --n N")
+
+
+@app.command()
+def note(kind: str = typer.Argument(..., help="checkpoint | defect | belief | hypothesis"),
+         text: List[str] = typer.Argument(None, help="defect: <path> \"why\"; belief: the claim"),
+         expect: str = typer.Option("", "--expect", help="checkpoint: what you expect the next step to show"),
+         next_: str = typer.Option("", "--next", help="checkpoint: your next step")):
+    """(agent tool) Record a checkpoint, a defect in a protected file, or a belief."""
+    from .metacog.report import note as _note
+    sd = Path(os.environ.get("ARX_STATE_DIR") or locate(None) / STATE_DIRNAME)
+    con.print(_note(sd, os.environ.get("ARX_AGENT_ID", "user"), kind, " ".join(text or []), expect, next_))
+
+
+def _mc_dir(workspace: Optional[Path]) -> Path:
+    return locate(workspace) / STATE_DIRNAME
+
+
+@metacog_app.command("report")
+def metacog_report(workspace: Optional[Path] = typer.Option(None, "--workspace", "-w"),
+                   calibration: bool = typer.Option(False, "--calibration", help="Across all runs: Brier, reliability, shrinkage."),
+                   as_json: bool = typer.Option(False, "--json")):
+    """What metacognition did in a run and what it cost (zero-token telemetry)."""
+    from .metacog import report as R
+    d = R.calibration() if calibration else R.report(_mc_dir(workspace))
+    if as_json:
+        print(json.dumps(d, indent=1, default=str))
+        return
+    t = Table(box=box.SIMPLE_HEAD, show_header=False)
+    t.add_column(style="bold")
+    t.add_column()
+    for k, v in d.items():
+        if isinstance(v, float):
+            v = f"{v:.3f}"
+        elif isinstance(v, dict):
+            v = ", ".join(f"{a}: {b:.3f}" if isinstance(b, float) else f"{a}: {b}" for a, b in v.items()) or "—"
+        t.add_row(k.replace("_", " "), str(v if v is not None else "—"))
+    con.print(t)
+
+
+@metacog_app.command("replay")
+def metacog_replay(workspace: Optional[Path] = typer.Option(None, "--workspace", "-w"),
+                   max_turns: int = typer.Option(150, "--max-turns")):
+    """Run today's detectors over a run's stored transcripts: what would have fired, and where."""
+    from .metacog.report import replay
+    rows = replay(_mc_dir(workspace), max_turns)
+    for r in rows:
+        con.print(f"[bold]{r['agent']}[/] step {r['step']} [yellow]{r['trigger']}[/]: {r['detail']}")
+    con.print(f"[dim]{len(rows)} firing(s). Label them with `arx metacog label`.")
+
+
+@metacog_app.command("label")
+def metacog_label(workspace: Optional[Path] = typer.Option(None, "--workspace", "-w")):
+    """Mark each detector firing (live shadow events and replay) as right or wrong; feeds precision."""
+    from .metacog import append, mdir, read
+    from .metacog.report import replay
+    sd = _mc_dir(workspace)
+    done = {(x["agent"], x["trigger"], x["step"]) for x in read(mdir(sd) / "labels.jsonl")}
+    rows = [{"agent": e.get("agent"), "trigger": e.get("trigger"), "step": e.get("step"), "detail": e.get("detail")}
+            for e in read(sd / "events.jsonl") if e.get("kind") == "mc_trigger" and e.get("trigger") != "stakes"]
+    rows += replay(sd)
+    for r in rows:
+        k = (r["agent"], r["trigger"], r["step"])
+        if k in done:
+            continue
+        done.add(k)
+        con.print(f"[bold]{r['agent']}[/] step {r['step']} [yellow]{r['trigger']}[/]: {r['detail']}  "
+                  f"[dim](transcript: {sd / 'agents' / (str(r['agent']) + '.jsonl')})")
+        a = typer.prompt("real problem? [y/n/s=skip/q=quit]", default="s").strip().lower()
+        if a.startswith("q"):
+            break
+        if a[:1] in ("y", "n"):
+            append(mdir(sd) / "labels.jsonl", {"agent": r["agent"], "trigger": r["trigger"], "step": r["step"],
+                                               "true": a.startswith("y"), "t": time.time()})
 
 
 def _interactive_terminal() -> bool:

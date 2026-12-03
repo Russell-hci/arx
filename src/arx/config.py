@@ -74,6 +74,7 @@ DEFAULTS: dict = {
         "intake":  {"model": "", "max_turns": 250, "max_usd": 0.0, "timeout_min": 90},
         "diagnostics": {"model": "", "max_turns": 80, "max_usd": 0.0, "timeout_min": 30},
         "judge":   {"model": "", "max_turns": 40,  "max_usd": 0.0, "timeout_min": 15},
+        "verifier": {"model": "", "max_turns": 60, "max_usd": 0.0, "timeout_min": 20},
         # v3 pipelines: the lead (plans, then wakes on events) and pipeline nodes
         "lead":    {"model": "opus", "effort": "medium", "max_turns": 30, "max_usd": 0.0, "timeout_min": 20},
         "node":    {"model": "sonnet", "max_turns": 120, "max_usd": 0.0, "timeout_min": 60},
@@ -103,6 +104,25 @@ DEFAULTS: dict = {
         "intake_attempts": 3,           # intake retries when `doctor` still fails
         "target_rel_se": 0.005,         # calibration target: SE of the relative gate delta
         "gate_budget_s": 900,           # calibration cap: wall-clock seconds per candidate at the gate
+    },
+    "metacog": {                        # arx 2.0 metacognition (see PRINCIPLES.md, "Metacognition")
+        "enabled": True,
+        "detect": True,                 # stream detectors over every agent's tool calls
+        "hooks": "auto",                # auto | off: deliver notes and gates through Claude Code hooks
+        "stop_gate": True,              # cheap in-session Stop preconditions (replaces the post-exit nudge)
+        "protect": True,                # intent, contracts and done-check files are write-protected
+        "verify": "auto",               # off | final | auto | always: independent node verifier
+        "verify_tier": "auto",          # auto (one tier away from the actor) | light | standard | strong
+        "verify_service": "auto",       # auto (another model family if signed in) | same | a service id
+        "stakes": "rules",              # off | rules: deny tier-3 actions (push, rm -rf outside, ...)
+        "snapshots": True,              # git snapshot before each pipeline node (arx task undo)
+        "predict": "pairing",           # off | pairing | require (deny `arx compare` without --expect)
+        "shadow": ["repeat_exact", "repeat_error", "alternation", "near_loop", "monologue",
+                   "no_progress", "budget_burn", "surprise"],   # detect + log only, never intervene
+        "intent_wait_s": 600,           # unattended intent card auto-accepts after this
+        "ledger": "off",                # off | insights (typed, evidence-checked INSIGHTS)
+        "reground": False,              # experimental: restate-and-check after compaction
+        "lessons": "quarantine",        # off | quarantine: new retro lessons start as candidates
     },
 }
 

@@ -95,8 +95,12 @@ understand them). Then commit nothing (the harness commits) and write
 {"summary": "one paragraph: task, metric, editable paths, profiles",
  "baseline_note": "what the baseline does", "concerns": "anything the user should know",
  "gameable": false, "gameable_why": "",
- "judge_complexity": 2}
+ "judge_complexity": 2,
+ "intent": {"goal": "one sentence", "success": ["checkable criterion"], "non_goals": [],
+            "invariants": ["what must stay true, e.g. public API unchanged"]}}
 ```
+- `intent`: the request in checkable terms. The user reviews it as the run starts, and every
+  worker sees it.
 - `gameable`: true only if the goal invites a hack, cheat or shortcut that would raise the
   score without really solving the task (one number to push, a scorer or leaderboard the
   user doesn't control, inputs an agent could predict or read, or a request to find such a

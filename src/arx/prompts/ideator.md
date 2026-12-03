@@ -39,7 +39,7 @@ Write `.arx_ideas.json`:
 ```json
 {"insights_add": ["new one-line insight", "..."], "insights_drop": ["exact old line that is now wrong"],
  "ideas": [{"title": "...", "kind": "exploit|explore", "hypothesis": "why it should help",
-            "plan": "concrete steps"}]}
+            "plan": "concrete steps", "predicts": "+1-3% on <profile>"}]}
 ```
 
 ## This generation

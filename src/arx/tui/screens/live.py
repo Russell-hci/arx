@@ -117,6 +117,10 @@ class LiveScreen(Screen):
             if time.time() - human_at > 2:
                 human_at = time.time()
                 human = dash.state.read_text("NEEDS_HUMAN.md").strip()
+                ask = dash.state.read_text("INTENT_ASK").strip()
+                if ask:      # unattended start: the intent card waits for an ok, then auto-accepts
+                    human = (human + "\n" if human else "") + "intent card awaiting review: answer ok or a " \
+                        "correction in Steer (s)\n" + ask
             if worker.is_cancelled:
                 return
             self.app.call_from_thread(self._apply, head, human)   # blocks until applied: no shared-state races
@@ -171,6 +175,8 @@ class LiveScreen(Screen):
         ctx = _ctx_bar(a["ctx"])
         if a.get("compactions"):
             ctx.append(f" ⟲{a['compactions']}", style="#61afef")
+        if a.get("mc"):
+            ctx.append(f" {a['mc'].split()[0]}", style=WARN)
         me = _fit((a.get("model") or "").removeprefix("claude-") + (f" · {a['effort']}" if a.get("effort") else ""), 18)
         return (icon, Text(aid, style="bold"), _fit(a.get("title") or a.get("role") or "", wt), Text(me, style=DIM), ctx,
                 str(a.get("turns", 0)), Text(_dur((a.get("t1") or now) - a["t0"]), style=DIM),

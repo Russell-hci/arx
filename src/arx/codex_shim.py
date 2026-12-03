@@ -161,6 +161,7 @@ class Translator:
                                  "input": {"command": it.get("command", "")}}])
                 self.out({"type": "user", "message": {"content": [
                     {"type": "tool_result", "tool_use_id": it.get("id", ""),
+                     "is_error": it.get("exit_code") not in (0, None),     # for arx's error-loop detector
                      "content": str(it.get("aggregated_output", ""))[-2000:]}]}})
             elif kind == "file_change":
                 for ch in it.get("changes") or [{}]:

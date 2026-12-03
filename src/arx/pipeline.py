@@ -120,6 +120,10 @@ def validate(p: dict) -> list[str]:
                         errs.append(f"{i}: branch goes to unknown node {g!r}")
             if not n.get("when"):
                 errs.append(f"{i}: a branch node needs `when` rules")
+        c = n.get("contract")
+        if c is not None and (not isinstance(c, dict) or not all(
+                isinstance(g, str) and g and not g.startswith("/") and ".." not in g for g in c.get("protect") or [])):
+            errs.append(f"{i}: contract.protect must be workspace-relative globs")
         if t == "human" and not str(n.get("question") or "").strip():
             errs.append(f"{i}: a human node needs a question")
         if t == "loop":
@@ -250,13 +254,25 @@ def schema() -> dict:
         "question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
         "default": {"type": "string"}, "timeout_min": {"type": "number"}, "budget_usd": {"type": "number"},
         "use": {"type": "string"},
+        "contract": {"type": "object", "properties": {
+            "criteria": {"type": "array", "items": {"type": "string"}},
+            "protect": {"type": "array", "items": {"type": "string"}},
+            "verify": {"type": "string", "enum": ["off", "final", "auto", "always"]},
+            "stakes": {"type": "integer"}}},
         "on": {"type": "object", "properties": {"file": {"type": "string"}, "every_min": {"type": "number"},
                                                 "failure": {"type": "boolean"}, "message": {"type": "string"}}}},
         "required": ["id", "type", "title", "why"]}
     return {"type": "object", "properties": {
         "summary": {"type": "string"},
         "questions": {"type": "array", "items": {"type": "string"}},
+        "intent": INTENT_SCHEMA,
         "nodes": {"type": "array", "items": node}}, "required": ["summary", "nodes"]}
+
+
+_STRS = {"type": "array", "items": {"type": "string"}}
+INTENT_SCHEMA = {"type": "object", "properties": {
+    "goal": {"type": "string"}, "success": _STRS, "non_goals": _STRS, "invariants": _STRS,
+    "audience": {"type": "object", "properties": {k: {"type": "string"} for k in ("reader", "knows", "decision", "format")}}}}
 
 
 def layers(p: dict) -> dict[str, int]:

@@ -132,7 +132,8 @@ class SidePanel(Vertical):
             return
         notes = state.steer_queue()
         ask = state.read_text("REDTEAM_ASK").strip()
-        sig = (len(notes), tuple(n["delivered_gen"] for n in notes), ask)
+        intent = state.read_text("INTENT_ASK").strip()
+        sig = (len(notes), tuple(n["delivered_gen"] for n in notes), ask, intent)
         if sig != self._steer_sig:
             self._steer_sig = sig
             log = self.query_one("#steer-log", RichLog)
@@ -144,8 +145,11 @@ class SidePanel(Vertical):
                           else Text("queued", style=WARN))
                 log.write(Text.assemble((time.strftime("%H:%M ", time.localtime(n["t"])), DIM), n["text"], "  ", status))
             box = self.query_one("#steer-ask", Static)
-            box.display = bool(ask)
-            if ask:
+            box.display = bool(ask or intent)
+            if intent:
+                box.update(Text.assemble(("Intent card\n", f"bold {WARN}"), intent,
+                                         ("\nType ok to accept, or a correction to keep with it.", DIM)))
+            elif ask:
                 box.update(Text.assemble(("Red-team? ", f"bold {WARN}"), ask,
                                          ("\nType y to run it or n to skip (runs in 10 min if no answer).", DIM)))
         if time.time() - self._acct_at > 2:
@@ -166,6 +170,10 @@ class SidePanel(Vertical):
             self.notify("The run's state isn't loaded yet.", severity="warning")
             return
         low = text.lower()
+        if (self.sd / "INTENT_ASK").exists() and not low.startswith("/"):
+            state.write_text("INTENT_ANSWER", text)
+            self.notify("Intent card " + ("accepted." if low in ("ok", "y", "yes") else "accepted with your correction."))
+            return
         if (self.sd / "REDTEAM_ASK").exists() and low in ("y", "yes", "n", "no"):
             state.write_text("REDTEAM_ANSWER", low)
             self.notify("Red-team " + ("will run." if low.startswith("y") else "skipped."))

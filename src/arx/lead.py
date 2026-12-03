@@ -14,6 +14,7 @@ from pathlib import Path
 from . import gitops, library, pipeline, presets, providers
 from .agents import run_agent
 from .config import Task
+from .metacog import guard
 from .state import State
 
 DIAL_RULE = {
@@ -99,6 +100,8 @@ def draft(task: Task, state: State, request: str, overrides: dict | None = None)
         errs = pipeline.validate(p)
         if not errs:
             state["lead_session"] = session
+            if not guard.load(state.dir):          # the intent card the user reviews with the draft
+                guard.save(state.dir, guard.draft(request, res.report.get("intent")))
             return clamp(p, d), ""
         err = "; ".join(errs)
         msg = f"[arx] The pipeline is invalid: {err}. Fix it and answer again."

@@ -21,7 +21,7 @@ Write `.arx_ideas.json` (no prose answer needed):
 ```json
 {"insights_add": ["optional new one-line insight", "..."],
  "ideas": [{"title": "...", "kind": "exploit|explore", "hypothesis": "why it should help",
-            "plan": "concrete steps"}]}
+            "plan": "concrete steps", "predicts": "+1-3% on <profile>"}]}
 ```
 
 Generation {{GEN}} · K = {{K}} ideas · stagnation = {{STAGNATION}} generation(s) without promotion.

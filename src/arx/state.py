@@ -100,9 +100,11 @@ class State:
                 os.replace(tmp, path)
         return d_usd, d_models
 
-    def add_usage(self, agent: str, role: str, usd: float, tokens: dict, window_pct: float | None) -> None:
-        """Ledger record with tokens by model (what Settings → Account and the bench read)."""
-        self.add_cost(usd, agent=agent, role=role, tokens=tokens, window_pct=window_pct)
+    def add_usage(self, agent: str, role: str, usd: float, tokens: dict, window_pct: float | None,
+                  service: str = "") -> None:
+        """Ledger record with tokens by model and the service that ran it (Settings → Account, the bench
+        and `arx metacog report` read it)."""
+        self.add_cost(usd, agent=agent, role=role, tokens=tokens, window_pct=window_pct, service=service)
 
     def usage_totals(self) -> dict:
         """{model: {input, cache_read, cache_write, output}}, the task's window share, and each
@@ -151,6 +153,24 @@ class State:
                 os.close(fd)
         # No save(): readers derive cost_usd from the ledger, and a tool process must not
         # overwrite the daemon's state.json with its stale copy.
+
+    def ask(self, name: str, text: str, timeout_s: float, kind: str = "needs_human") -> str:
+        """Ask the user with a deadline: <NAME>_ASK holds the question (TUI banner, Steer chat, phone),
+        <NAME>_ANSWER the reply. Returns the answer, or "" on timeout or stop."""
+        (self.dir / f"{name}_ANSWER").unlink(missing_ok=True)
+        until = time.time() + timeout_s
+        self.write_text(f"{name}_ASK", f"{text}\n(auto-continues at {time.strftime('%H:%M', time.localtime(until))})")
+        self.emit(kind, text=text[:300], ask=name, deadline=until)
+        answer = ""
+        try:
+            while time.time() < until and not self.stop_requested():
+                answer = self.read_text(f"{name}_ANSWER").strip()
+                if answer:
+                    break
+                time.sleep(min(2.0, max(0.05, until - time.time())))
+        finally:
+            (self.dir / f"{name}_ASK").unlink(missing_ok=True)
+        return answer
 
     # ---------------------------------------------------------------- events
     def emit(self, _event: str, **kw) -> None:
